@@ -197,3 +197,56 @@ This reduces the amount of exploration required during early RL training and all
 **Work in progress — September 2026**
 
 The supervised pretraining pipeline and initial behavior-cloned model are implemented. Current development is focused on connecting the learned policy to live Pokémon Showdown battles and building the reinforcement-learning/self-play training system.
+## How to run
+
+**Terminal 1** — start the local Showdown server:
+```bash
+cd C:\Users\omran\code\PokemonRL\showdown-server\pokemon-showdown
+node pokemon-showdown --no-security start 8000
+```
+
+**Terminal 2** — run self-play evaluation:
+```bash
+cd C:\Users\omran\code\PokemonRL
+python -m bot.main [OPTIONS]
+```
+
+### CLI options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-n <int>` | `100` | Number of self-play games to run. Must be a positive integer. |
+| `-o <dir>` | `data/battlesEval` | Output directory. Must be a directory path (no file extension on the last component). Created automatically if it does not exist. |
+| `-f <name>` | `battle_eval` | Output file stem — no directory separators and no extension. Produces `<dir>/<name>.csv` and `<dir>/<name>.json`. |
+| `help` | — | Print usage and exit without starting any battles. |
+
+**Examples:**
+```bash
+# defaults: 100 games, writes data/battlesEval/battle_eval.csv + .json
+python -m bot.main
+
+# 50 games
+python -m bot.main -n 50
+
+# custom output location and name
+python -m bot.main -n 200 -o results -f run1
+
+# show help
+python -m bot.main help
+```
+
+### Output files
+
+After the games finish, two files are written:
+
+**`<name>.csv`** — one row per game, with columns for:
+- `winner` (`player1`, `player2`, or `tie`), `turns`
+- Per-player and total counts: `switches`, `drags`, `moves`, `tera_moves`, `damaging_moves`, `status_moves`, `super_effective`, `not_very_effective`, `immune`, `ohkos`
+- `ohkos_detail` — semicolon-separated list of each OHKO (e.g. `player1 Earthquake OHKO Garchomp`)
+- Condition flags (0 or 1): weather, terrain, field effects, hazards, and screens — one column per condition type
+- Per-player policy stats: `mean_policy_entropy`, `decisions`, `top1_above_90`, `top1_above_90_rate`, `single_option_decisions`
+
+**`<name>.json`** — summary across all n games:
+- Win counts and win rates for each player
+- Per-player move, switch, and tera totals
+- Mean policy entropy and top-1 confidence rates per player and overall

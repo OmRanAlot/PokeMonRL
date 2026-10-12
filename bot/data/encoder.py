@@ -154,5 +154,5 @@ class BCPolicy(nn.Module):
         logits = logits.masked_fill(~action_mask, float("-inf")) #for any action that is illegal(switch to fainted mon, etc.)
 
         return logits
-    
+     
     

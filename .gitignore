@@ -6,3 +6,7 @@
 data/DefaultObservationSpace-v1.json
 *.pt
 *.zip
+*.csv
+*.json
+__pycache__/
+*.pyc
