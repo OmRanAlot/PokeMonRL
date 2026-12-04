@@ -199,6 +199,27 @@ This reduces the amount of exploration required during early RL training and all
 The supervised pretraining pipeline and initial behavior-cloned model are implemented. Current development is focused on connecting the learned policy to live Pokémon Showdown battles and building the reinforcement-learning/self-play training system.
 ## How to run
 
+### One-time Showdown setup (after cloning)
+
+`showdown-server/pokemon-showdown` is a git submodule of the official
+[smogon/pokemon-showdown](https://github.com/smogon/pokemon-showdown) repo.
+Fetch it, then make one local tweak to its `tsconfig.json`:
+
+```bash
+git submodule update --init
+```
+
+In `showdown-server/pokemon-showdown/tsconfig.json`, change:
+
+```diff
+-        "module": "CommonJS",
+-        "moduleResolution": "node",
++        "module": "ES2020",
++        "moduleResolution": "bundler",
+```
+
+Then install its dependencies with `npm install` inside that folder.
+
 **Terminal 1** — start the local Showdown server:
 ```bash
 cd C:\Users\omran\code\PokemonRL\showdown-server\pokemon-showdown
