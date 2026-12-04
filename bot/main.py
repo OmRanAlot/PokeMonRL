@@ -33,11 +33,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from poke_env import LocalhostServerConfiguration
-from poke_env.player import RandomPlayer
+from poke_env import AccountConfiguration, LocalhostServerConfiguration
+from poke_env.player import Player
+from tqdm import tqdm
 
 from .inference.InitalBCAgent import Eevee
-from .inference.hueristics import RandomPlayerYo, SuperEffective
+from .inference.hueristics import RandomPlayerYo, SuperEffective, WeakestPlayer, SetUp
 from .eval.battle_stats import parse_battle, write_results
 
 logging.basicConfig(level=logging.WARNING)
@@ -78,7 +79,14 @@ Options:
                  Produces <dir>/<name>.csv and <dir>/<name>.json.
                  Must not contain '/', '\\', or '.'.
                  Default: {default_f}
-
+    -b  <string>  String of digits indicating which bots to test against.
+                 1 -> random
+                    2 -> super effective
+                    3 -> weakest
+                    4 -> set up
+                    5 -> Eevee
+                    For example, -b 11223344 means 2 random, 2 super effective,
+                    2 weakest, 2 set up.
 Commands:
     help         Print this help text and exit without starting any battles.
 
@@ -94,7 +102,8 @@ Examples:
 )
 
 
-def _parse_args(argv: list[str]) -> tuple[int, Path, str]:
+
+def _parse_args(argv: list[str]) -> tuple[int, Path, str, list[int]]:
     """Parse argv into (n_games, out_dir, file_stem).
 
     Raises SystemExit with a message on bad input.
@@ -108,7 +117,7 @@ def _parse_args(argv: list[str]) -> tuple[int, Path, str]:
     n_games = DEFAULT_N
     out_dir = DEFAULT_OUT_DIR
     file_stem = DEFAULT_FILE_STEM
-
+    bot_types = [5]  # default to Eevee player
     i = 0
     while i < len(args):
         flag = args[i]
@@ -152,10 +161,29 @@ def _parse_args(argv: list[str]) -> tuple[int, Path, str]:
                 )
             file_stem = val
             i += 2
+        elif flag == "-b": # for what bots to test against
+            # use multiple a string of one number to indicate which bot to test against
+            # 1 -> random
+            # 2 -> super effective
+            # 3 -> weakest
+            # 4 -> set up
+            # 5 -> Eevee
+            # 11223344 -> 2 random, 2 super effective, 2 weakest, 2 set up
+            if i + 1 >= len(args):
+                _exit_error("-b requires a value.")
+            val = args[i + 1]
+            if not val.isdigit():
+                _exit_error(f"-b must be a string of digits, got: {val!r}")
+            for c in val:
+                if c not in "12345":
+                    _exit_error(f"-b must be a string of digits 1-5, got: {val!r}")
+            i += 2
+            bot_types = [int(c) for c in val]
+
         else:
             _exit_error(f"Unknown argument: {flag!r}  (run 'python -m bot.main help' for usage)")
 
-    return n_games, out_dir, file_stem
+    return n_games, out_dir, file_stem, bot_types
 
 
 def _exit_error(msg: str) -> None:
@@ -167,67 +195,101 @@ def _exit_error(msg: str) -> None:
 # Main battle loop
 # ---------------------------------------------------------------------------
 
-async def two_player_battle(n: int = DEFAULT_N):
+def _create_eval_player(bot_class: type[Player]) -> Player:
+    # Reusing a username lets Showdown reconnect it to unfinished battles.
+    return bot_class(
+        account_configuration=AccountConfiguration.generate(bot_class.__name__, rand=True),
+        battle_format="gen9randombattle",
+        server_configuration=LocalhostServerConfiguration,
+    )
+
+
+async def two_player_battle(n: int = DEFAULT_N, bot1_type: int = 5, bot2_type: int = 5):
     """Run n self-play games and return both player objects."""
-    player1 = Eevee(
-        battle_format="gen9randombattle",
-        server_configuration=LocalhostServerConfiguration,
-    )
-    player2 = Eevee(
-        battle_format="gen9randombattle",
-        server_configuration=LocalhostServerConfiguration,
-    )
-    await player1.battle_against(player2, n_battles=n)
+    player1 = _create_eval_player(Eevee)
+    player2 = _create_eval_player(Eevee)
+    for _ in range(n):
+        await player1.battle_against(player2, n_battles=1)
     return player1, player2
 
+async def play_pairing(n: int = DEFAULT_N, bot_class=Eevee):
+    with tqdm(
+        total=n,
+        desc=f"Eevee vs {bot_class.__name__}",
+        unit="battle",
+        dynamic_ncols=True,
+        colour="cyan",
+    ) as progress:
+        player1 = _create_eval_player(Eevee)
+        player2 = _create_eval_player(bot_class)
+        # print(f"Starting pairing: Eevee vs {bot_class.__name__}", flush=False)
+        # Wait for each battle to finish before sending the next challenge.
+        for _ in range(n):
+            # print(f"Starting battle {_+1}/{n}", flush=True)
+            await player1.battle_against(player2, n_battles=1)
+            # print(f"Finished battle {_+1}/{n}", flush=True)
+            progress.update()
+    return player1, player2
 
-def run(n: int, out_dir: Path, file_stem: str) -> None:
+def run(n: int, out_dir: Path, file_stem: str, bot_types: list) -> None:
     """Play n games and write stats files."""
     out_dir.mkdir(parents=True, exist_ok=True)
     out_csv = out_dir / f"{file_stem}.csv"
-    out_json = out_dir / f"{file_stem}.json"
 
-    print(f"Playing {n} games...")
-    start = time.time()
-    player1, player2 = asyncio.run(two_player_battle(n))
-    elapsed = time.time() - start
+    bot_names = {
+        1: RandomPlayerYo,
+        2: SuperEffective,
+        3: WeakestPlayer,
+        4: SetUp,
+        5: Eevee
+    }
 
-    print(f"Finished {player1.n_finished_battles} games in {elapsed:.1f}s")
-    print(f"  Player 1 ({player1.username}): "
-          f"{player1.n_won_battles}W / {player1.n_lost_battles}L / {player1.n_tied_battles}T  "
-          f"({player1.win_rate:.1%})")
-    print(f"  Player 2 ({player2.username}): "
-          f"{player2.n_won_battles}W / {player2.n_lost_battles}L / {player2.n_tied_battles}T  "
-          f"({player2.win_rate:.1%})")
-
-    # Build per-game rows
+    print(f"Playing {n} games per pairing with bots: "
+          f"{', '.join(bot_names[bot].__name__ for bot in bot_types)}", flush=True)
     rows = []
-    # player1.battles is keyed by battle_tag; player1 is always the perspective holder
-    for battle_tag, battle in player1.battles.items():
-        if not battle.finished:
-            continue
-        p1_decisions = player1.policy_decisions.get(battle_tag, [])
-        p2_decisions = player2.policy_decisions.get(battle_tag, [])
-        row = parse_battle(
-            battle=battle,
-            p1_username=player1.username,
-            p2_username=player2.username,
-            p1_decisions=p1_decisions,
-            p2_decisions=p2_decisions,
-        )
-        rows.append(row)
+    for bot_type in bot_types:
+        bot_class = bot_names[bot_type]
+        start = time.time()
+        print(f"\n=== Pairing: Eevee vs {bot_class.__name__} ===", flush=True)
+        player1, player2 = asyncio.run(play_pairing(n=n, bot_class=bot_class))
+        print(f"Finished pairing: Eevee vs {bot_class.__name__}", flush=True)
+        elapsed = time.time() - start
+
+        print(f"Finished {player1.n_finished_battles} games in {elapsed:.1f}s")
+        print(f"  Player 1 ({player1.username}): "
+            f"{player1.n_won_battles}W / {player1.n_lost_battles}L / {player1.n_tied_battles}T  "
+            f"({player1.win_rate:.1%})")
+        print(f"  Player 2 ({player2.username}): "
+            f"{player2.n_won_battles}W / {player2.n_lost_battles}L / {player2.n_tied_battles}T  "
+            f"({player2.win_rate:.1%})")
+
+        # Build per-game rows
+        opponent_decisions = getattr(player2, "policy_decisions", {})
+
+        # player1.battles is keyed by battle_tag; player1 is always the perspective holder
+        for battle_tag, battle in player1.battles.items():
+            if not battle.finished:
+                continue
+            p1_decisions = player1.policy_decisions.get(battle_tag, [])
+            p2_decisions = opponent_decisions.get(battle_tag, [])
+            row = parse_battle(
+                battle=battle,
+                p1_username=player1.username,
+                p2_username=player2.username,
+                p1_decisions=p1_decisions,
+                p2_decisions=p2_decisions,
+            )
+            row["player1_class"] = Eevee.__name__
+            row["player2_class"] = bot_class.__name__
+            rows.append(row)
 
     if rows:
-        write_results(
-            rows,
-            out_csv=out_csv,
-            out_json=out_json,
-            p1_username=player1.username,
-            p2_username=player2.username,
-        )
-        print(f"\nResults written to:")
-        print(f"  CSV : {out_csv}")
-        print(f"  JSON: {out_json}")
+        fieldnames = list(rows[0].keys())
+        with out_csv.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"\nResults written to:\n  CSV : {out_csv}")
     else:
         print("No finished battles to record.")
 
@@ -266,5 +328,5 @@ def dump_battle_state(battle):
 
 
 if __name__ == "__main__":
-    n, out_dir, file_stem = _parse_args(sys.argv)
-    run(n, out_dir, file_stem)
+    n, out_dir, file_stem, bot_types = _parse_args(sys.argv)
+    run(n, out_dir, file_stem, bot_types)

@@ -10,3 +10,6 @@ data/DefaultObservationSpace-v1.json
 *.json
 __pycache__/
 *.pyc
+*.log
+*.jsonl
+*.json

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 import matplotlib as plt
 import numpy as np
@@ -131,6 +133,52 @@ class BCPolicy(nn.Module):
             nn.Linear(hidden_dim, action_dim),
         )
 
+    # (action_dim, pkmn_numeric_dim, field_numeric_dim, num_bench, num_opp_revealed)
+    # that the singles feature pipeline in InitalBCAgent produces.
+    SINGLES_LAYOUT = (13, 18, 11, 5, 5)
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        path: str | Path,
+        device: str | torch.device = "cpu",
+        min_vocab_size: int | None = None,
+    ) -> "BCPolicy":
+        """Rebuild a policy from a file written by ``torch.save(policy.to_dict(), path)``.
+
+        This is the mirror of ``to_dict``: every key read here is written there.
+        ``min_vocab_size`` is the number of tokens the caller's vocab needs
+        (``max(vocab.values()) + 1``); pass it to catch a too-small embedding.
+        The returned model is NOT put in eval/train mode - the caller decides.
+        """
+        checkpoint = torch.load(path, map_location=device, weights_only=True)
+
+        layout = (checkpoint["action_dim"], checkpoint["pkmn_numeric_dim"],
+                  checkpoint["field_numeric_dim"], checkpoint["num_bench"],
+                  checkpoint["num_opp_revealed"])
+        if layout != cls.SINGLES_LAYOUT:
+            raise ValueError(
+                f"Checkpoint layout {layout} does not match the singles battle "
+                f"feature/action layout {cls.SINGLES_LAYOUT}"
+            )
+        if min_vocab_size is not None and checkpoint["vocab_size"] < min_vocab_size:
+            raise ValueError(
+                f"Checkpoint embedding has {checkpoint['vocab_size']} rows but the "
+                f"vocabulary needs {min_vocab_size}"
+            )
+
+        shared_embed = SharedEmbedding(checkpoint["vocab_size"], checkpoint["embed_dim"])
+        state_encoder = BattleStateEncoder(
+            FieldEncoder(shared_embed, numeric_dim=checkpoint["field_numeric_dim"]),
+            PokemonEncoder(shared_embed, numeric_dim=checkpoint["pkmn_numeric_dim"]),
+            num_bench=checkpoint["num_bench"],
+            num_opp_revealed=checkpoint["num_opp_revealed"],
+        )
+        policy = cls(state_encoder, action_dim=checkpoint["action_dim"],
+                     hidden_dim=checkpoint["hidden_dim"])
+        policy.load_state_dict(checkpoint["state_dict"], strict=True)
+        return policy.to(device)
+
     def to_dict(self):
         embed = self.state_encoder.pokemon_encoder.embed
         poke = self.state_encoder.pokemon_encoder
@@ -155,4 +203,6 @@ class BCPolicy(nn.Module):
 
         return logits
      
+
+
     
