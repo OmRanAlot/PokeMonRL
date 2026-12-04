@@ -22,6 +22,7 @@ PATH = Path(__file__).resolve().parents[1] / "training" / "best_bc_policy.pt"
 
 logging.basicConfig(level=logging.WARNING)
 
+
 class Eevee(Player):
     def __init__(self, *args, policy_path=PATH, battle_history_limit=1000, **kwargs):
         super().__init__(*args, **kwargs)
@@ -48,38 +49,22 @@ class Eevee(Player):
 
         self.blank = self.vocab["<blank>"]
 
-        #checkpoint to ensure the policy is good
-        checkpoint = torch.load(policy_path, map_location="cpu", weights_only=True)
-        if (checkpoint["action_dim"], checkpoint["pkmn_numeric_dim"],
-                checkpoint["field_numeric_dim"], checkpoint["num_bench"],
-                checkpoint["num_opp_revealed"]) != (13, 18, 11, 5, 5):
-            raise ValueError("Checkpoint does not match the singles battle feature/action layout")
-        if checkpoint["vocab_size"] <= max(self.vocab.values()):
-            raise ValueError("Checkpoint embedding is smaller than the observation vocabulary")
-
-
-        self.shared_embed = SharedEmbedding(checkpoint["vocab_size"], checkpoint["embed_dim"])
-        self.state_encoder = BattleStateEncoder(
-            FieldEncoder(self.shared_embed, numeric_dim=checkpoint["field_numeric_dim"]),
-            PokemonEncoder(self.shared_embed, numeric_dim=checkpoint["pkmn_numeric_dim"]),
-            num_bench=checkpoint["num_bench"],
-            num_opp_revealed=checkpoint["num_opp_revealed"],
+        # Build + validate the network from the checkpoint (see BCPolicy.from_checkpoint).
+        self.policy = BCPolicy.from_checkpoint(
+            policy_path, device="cpu", min_vocab_size=max(self.vocab.values()) + 1,
         )
+        self.policy.eval()  # inference: dropout off, deterministic logits
 
-
-        self.policy = BCPolicy(
-            self.state_encoder, action_dim=checkpoint["action_dim"],
-            hidden_dim=checkpoint["hidden_dim"],
-        )
-        self.policy.load_state_dict(checkpoint["state_dict"], strict=True)
-        self.policy.eval()
+        # Aliases the rest of this class (and the tests) use.
+        self.state_encoder = self.policy.state_encoder
+        self.shared_embed = self.state_encoder.pokemon_encoder.embed
 
     def choose_move(self, battle):
         self.track_battle_state(battle)
         #encode the state of the battle
         self.encoded_state = self.encodeBattleState(battle)
         move = self.predict_move(self.encoded_state, battle)
-        print("choosing move: ", move)
+        self.logger.debug("Choosing move: %s", move)
         return move
 
     @torch.no_grad()
