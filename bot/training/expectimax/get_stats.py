@@ -1,8 +1,10 @@
 """
 Count every set Showdown's random battle generator gives each Pokemon.
 
-    python -m bot.training.expectimax.get_stats               # 10,000 games
-    python -m bot.training.expectimax.get_stats --games 500
+    python bot/training/train.py expectimax                # 10,000 games
+    python bot/training/train.py expectimax --games 500
+
+Running this file directly only does a quick check and saves nothing.
 
 No battles are played: a game's sets are decided when its two teams are generated, so this
 only generates the teams. Needs Node and the built Showdown submodule, not a running server.
@@ -25,10 +27,10 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 if not __package__:  # running this file directly
-    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from bot.training.common.paths import REPO_ROOT
 from bot.training.expectimax.opponent_model import SETS_PATH
 
 SHOWDOWN_DIR = REPO_ROOT / "showdown-server" / "pokemon-showdown"
@@ -97,18 +99,25 @@ def save_sets(sets: dict[str, list[dict]], path: Path = SETS_PATH) -> None:
     temporary.replace(path)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Count random battle sets per Pokemon")
-    parser.add_argument("--games", type=int, default=NUM_GAMES, help="games' worth of teams")
-    games = parser.parse_args().games
-    if games <= 0:
-        parser.error("--games must be positive")
+def positive_int(text: str) -> int:
+    number = int(text)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be positive")
+    return number
 
-    team_count = games * TEAMS_PER_GAME
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--games", type=positive_int, default=NUM_GAMES, help="games' worth of teams")
+
+
+def run(args: argparse.Namespace) -> None:
+    team_count = args.games * TEAMS_PER_GAME
     sets = count_sets(tqdm(generate_teams(team_count), total=team_count, unit="team"))
     save_sets(sets)
     print(f"{len(sets)} Pokemon, {sum(map(len, sets.values()))} different sets -> {SETS_PATH}")
 
 
 if __name__ == "__main__":
-    main()
+    # Quick check: the sets of a few games. Needs Node, saves nothing.
+    example = count_sets(generate_teams(5 * TEAMS_PER_GAME))
+    print(f"{len(example)} Pokemon in 5 games, for example:", *list(example.items())[:1])

@@ -1,16 +1,22 @@
 import logging
+import sys
 import unittest
+from pathlib import Path
 from collections import Counter
 from unittest.mock import patch
 
 import poke_engine as pe
 from poke_env.battle import Battle, Pokemon
 
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bot.inference.bots.search_bot import FAILED, FORCED, SearchBot
 from bot.training.expectimax.convert import ConversionError, convert_state
 from bot.training.expectimax.evaluator import evaluate
 from bot.training.expectimax.opponent_model import TERA_CHANCE, guess_moves
 from bot.training.expectimax.search import (
-    FAILED, FORCED, SearchBot, copy_with, expected_score, my_actions, opponent_sets, score_action, score_result,
+    copy_with, expected_score, my_actions, opponent_sets, score_action, score_result,
 )
 
 
@@ -166,8 +172,8 @@ class BattleTests(unittest.TestCase):
 
     def test_positions_that_cannot_be_loaded_use_the_strongest_attack(self):
         bot = self.make_bot()
-        with patch("bot.training.expectimax.search.convert_state", side_effect=ConversionError("x")), \
-                self.assertLogs("bot.training.expectimax.search", "WARNING"):
+        with patch("bot.inference.bots.search_bot.convert_state", side_effect=ConversionError("x")), \
+                self.assertLogs("bot.inference.bots.search_bot", "WARNING"):
             self.assertEqual(bot.select_slot(self.battle, [0, 4, 5]), 0)
         self.assertEqual(bot.decisions, {FAILED: 1})
 

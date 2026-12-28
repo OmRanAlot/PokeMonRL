@@ -50,7 +50,7 @@ This provides the agent with an initial understanding of concepts such as:
 
 A trained PyTorch policy checkpoint is included in the project under:
 
-`bot/training/best_bc_policy.pt`
+`bot/training/behavior_cloning/best_bc_policy.pt`
 
 ### Pokémon Showdown Integration
 
@@ -75,7 +75,7 @@ This interface will serve as the environment layer for reinforcement learning.
 
 ## Reinforcement Learning (PPO)
 
-The behavior-cloned policy is refined online with **Proximal Policy Optimization** (`bot/training/ppo.py`), using Generalized Advantage Estimation, a learned critic head, and a win/loss reward on `gen9randombattle`.
+The behavior-cloned policy is refined online with **Proximal Policy Optimization** (`bot/training/ppo/`), using Generalized Advantage Estimation, a learned critic head, and a win/loss reward on `gen9randombattle`.
 
 Training opponents are a mix of frozen snapshots of the learner (self-play) and heuristic bots (random, weakest move, super-effective, setup).
 
@@ -102,11 +102,20 @@ Training opponents are a mix of frozen snapshots of the learner (self-play) and 
 ```text
 PokeMonRL/
 ├── bot/
-│   ├── main.py
-│   └── training/
-│       ├── BC_train.py
-│       ├── ppo.py
-│       └── best_bc_policy.pt
+│   ├── main.py                  # play the bots: list, battle, host
+│   ├── training/
+│   │   ├── train.py             # train any model: bc, ppo, expectimax
+│   │   ├── common/              # code the models share
+│   │   ├── behavior_cloning/    # Eevee (and best_bc_policy.pt)
+│   │   ├── ppo/                 # Espeon
+│   │   └── expectimax/          # SearchBot
+│   ├── inference/
+│   │   ├── bots/                # one bot per file
+│   │   ├── registry.py          # the name of every bot
+│   │   └── runner.py            # bot vs bot, or bot vs human
+│   ├── data/                    # battle state encoder and dataset loading
+│   ├── eval/                    # battle statistics
+│   └── models/                  # training runs
 │
 ├── data/
 │   ├── download.py
@@ -114,6 +123,8 @@ PokeMonRL/
 │   ├── splitData.py
 │   ├── parseData.ipynb
 │   └── checkData.ipynb
+│
+├── docs/
 │
 ├── showdown-server/
 │
@@ -211,39 +222,88 @@ cd C:\Users\omran\code\PokemonRL\showdown-server\pokemon-showdown
 node pokemon-showdown --no-security start 8000
 ```
 
-**Terminal 2** — run self-play evaluation:
+**Terminal 2** — play the bots or train them:
 ```bash
 cd C:\Users\omran\code\PokemonRL
-python -m bot.main [OPTIONS]
+python bot/main.py list                                          # every bot you can pick
+python bot/main.py battle --bot search --vs super-effective -n 20   # bot vs bot
+python bot/main.py host --bot search                             # you vs a bot
+python bot/training/train.py ppo                                 # train a model: bc, ppo or expectimax
 ```
+
+`main.py` and every file in `inference` and `training` can be run by its path from any folder, or as a module (`python -m bot.main`).
+
+### Play against a bot
+
+1. Start the Showdown server (Terminal 1).
+2. Run `python bot/main.py host --bot search`. It prints the bot's username, for example `search a1b2c`.
+3. Open http://localhost:8000 in a browser and choose any name.
+4. Type `/challenge search a1b2c, gen9randombattle` in a chat box, with the username it printed.
+
+The bot plays one battle at a time and keeps accepting challenges until you press Ctrl+C (or for `--games N` battles). If someone else challenges it during a battle, the battle timer starts, so a player who left can't block it forever.
+
+### Bots
+
+| Name | How it plays |
+|------|--------------|
+| `eevee` | Behavior cloning: copies human players |
+| `espeon` | PPO: Eevee improved by self-play (newest run in `bot/models/ppo_runs`) |
+| `search` | One-turn expectimax search |
+| `random` | Any legal action |
+| `max-power` | The move with the most base power |
+| `heuristics` | poke-env's hand-written strategy |
+| `super-effective` | The strongest attack, counting type effectiveness |
+| `weakest` | The weakest attack |
+| `setup` | Status moves on even turns, random attacks on the others |
 
 ### CLI options
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `-n <int>` | `100` | Number of self-play games to run. Must be a positive integer. |
-| `-o <dir>` | `data/battlesEval` | Output directory. Must be a directory path (no file extension on the last component). Created automatically if it does not exist. |
-| `-f <name>` | `battle_eval` | Output file stem — no directory separators and no extension. Produces `<dir>/<name>.csv` and `<dir>/<name>.json`. |
-| `help` | — | Print usage and exit without starting any battles. |
+`python bot/main.py [list | battle | host | help]`. With no command it runs `battle`.
+
+| Flag | Command | Default | Description |
+|------|---------|---------|-------------|
+| `--bot <name>` | battle, host | `eevee` | The bot that plays. |
+| `--vs <names>` | battle | `eevee` | One or more opponents, played one after the other. |
+| `-n <int>` | battle | `100` | Number of games against each opponent. Must be a positive integer. |
+| `-o <dir>` | battle | `data/battlesEval` | Output directory. Must be a directory path (no file extension on the last component). Created automatically if it does not exist. |
+| `-f <name>` | battle | `battle_eval` | Output file stem — no directory separators and no extension. Produces `<dir>/<name>.csv`. |
+| `--concurrent <int>` | battle | `1` | Games to play at the same time. |
+| `-b <digits>` | battle | — | Older way to write `--vs`: 1 random, 2 super-effective, 3 weakest, 4 setup, 5 eevee. |
+| `--games <int>` | host | until Ctrl+C | Stop after this many games. |
+| `--show` | battle, host | off | `search` only: print the score of every action, every turn. |
+| `--no-tera` | battle, host | off | `search` only: never use Tera. |
+| `--checkpoint <file>` | battle, host | trained model | `.pt` file to play with. `espeon`: a `latest.pt` or `update_XXXX.pt`. `eevee`: a policy such as `espeon_actor_XXXX.pt`. |
+| `help` | — | — | Print usage and exit without starting any battles. |
+
+In `battle`, the last three go to `--bot`, or to the opponents if `--bot` can't use them.
 
 **Examples:**
 ```bash
-# defaults: 100 games, writes data/battlesEval/battle_eval.csv + .json
-python -m bot.main
+# defaults: Eevee vs Eevee, 100 games, writes data/battlesEval/battle_eval.csv
+python bot/main.py
 
-# 50 games
-python -m bot.main -n 50
+# 50 games against each of two opponents
+python bot/main.py battle --bot espeon --vs random eevee -n 50
 
 # custom output location and name
-python -m bot.main -n 200 -o results -f run1
+python bot/main.py -n 200 -o results -f run1
+
+# watch the search think
+python bot/main.py battle --bot search --vs eevee -n 1 --show
 
 # show help
-python -m bot.main help
+python bot/main.py help
 ```
+
+### Add a new bot
+
+1. Put its class (a poke-env `Player` with a `choose_move`) in its own file in `bot/inference/bots/`.
+2. Add a `BotSpec` line for it to `bot/inference/registry.py`: name, file, class, description.
+3. Check it loads with `python bot/inference/registry.py`, then play it with `python bot/main.py host --bot <name>`.
 
 ### Output files
 
-After the games finish, two files are written:
+After the games finish, one file is written:
 
 **`<name>.csv`** — one row per game, with columns for:
 - `winner` (`player1`, `player2`, or `tie`), `turns`
@@ -252,7 +312,4 @@ After the games finish, two files are written:
 - Condition flags (0 or 1): weather, terrain, field effects, hazards, and screens — one column per condition type
 - Per-player policy stats: `mean_policy_entropy`, `decisions`, `top1_above_90`, `top1_above_90_rate`, `single_option_decisions`
 
-**`<name>.json`** — summary across all n games:
-- Win counts and win rates for each player
-- Per-player move, switch, and tera totals
-- Mean policy entropy and top-1 confidence rates per player and overall
+The win/loss record of each pairing is printed in the terminal.

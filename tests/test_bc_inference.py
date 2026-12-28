@@ -1,19 +1,25 @@
 import math
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
 from poke_env.battle import Battle, Move, Pokemon
 
-from bot.inference.InitalBCAgent import MyPlayer, PATH
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from bot.eval.battle_stats import parse_battle, ALL_CONDITION_FLAGS
+from bot.inference.bots.eevee import Eevee
+from bot.training.common.paths import BC_CHECKPOINT_PATH
 
 
 class PolicyInferenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.player = MyPlayer(battle_format='gen9randombattle', start_listening=False)
+        cls.player = Eevee(battle_format='gen9randombattle', start_listening=False)
 
     def setUp(self):
         self.active = Pokemon(gen=9, species='pikachu')
@@ -36,7 +42,7 @@ class PolicyInferenceTests(unittest.TestCase):
             return self.player.predict_move(self.state, self.battle).message
 
     def test_checkpoint_and_end_to_end(self):
-        saved = torch.load(PATH, map_location='cpu', weights_only=True)
+        saved = torch.load(BC_CHECKPOINT_PATH, map_location='cpu', weights_only=True)
         for key, value in self.player.policy.state_dict().items():
             self.assertTrue(torch.equal(value, saved['state_dict'][key]), key)
         self.assertFalse(self.player.policy.training)
