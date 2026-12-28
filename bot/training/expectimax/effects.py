@@ -4,13 +4,18 @@ Convert temporary battle effects (confusion, Encore, Wish, Tailwind, ...) for po
 convert.py uses this for everything that isn't a Pokemon, hazard, screen, weather or terrain.
 The engine crashes on counters outside the range it expects, so every one is clamped here.
 """
+import sys
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 import poke_engine as pe
 from poke_env.battle import (
     AbstractBattle, Effect, Move, MoveCategory, Pokemon, SideCondition, Status,
 )
 from poke_env.data import to_id_str
+
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 RAMPAGE_MOVES = {"outrage", "petaldance", "thrash", "ragingfury"}  # lock the user in for 2-3 turns
 MAX_RAMPAGE_TURNS = 2   # after a third turn it is always over
@@ -221,3 +226,14 @@ def delayed_fields(battle: AbstractBattle, role: str, keys: list[str],
     if future_sight and future_sight[1] in keys:
         fields["future_sight"] = (future_sight[0], str(keys.index(future_sight[1])))
     return fields
+
+
+if __name__ == "__main__":
+    from bot.inference.example_battle import example_battle
+
+    example = example_battle()
+    mon = example.active_pokemon
+    mon.start_effect("confusion")
+    mon.start_effect("move: Taunt")
+    names, durations = volatile_statuses(example, "p1", mon, "move:0")
+    print(f"{mon.species} has {sorted(names)}, taunted for {durations.taunt} turns so far")

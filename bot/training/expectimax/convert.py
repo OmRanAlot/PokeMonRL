@@ -20,15 +20,20 @@ here and an unknown one raises ConversionError.
 """
 import copy
 import logging
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from pathlib import Path
 
 import poke_engine as pe
 from poke_env.battle import (
     AbstractBattle, Effect, Field, Pokemon, SideCondition, Status, Weather,
 )
 from poke_env.data import GenData, to_id_str
+
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from bot.training.expectimax.effects import (
     CONVERTED_EFFECTS, TIMED_CONDITIONS, blocked_moves, delayed_fields, forced_move,
@@ -771,3 +776,14 @@ def convert_state(battle: AbstractBattle, opponent_sets: Mapping[str, PokemonSet
         trick_room=trick_room_turns > 0,
         trick_room_turns_remaining=trick_room_turns,
     )
+
+
+if __name__ == "__main__":
+    from bot.inference.example_battle import example_battle
+    from bot.training.expectimax.search import opponent_sets
+
+    example = example_battle()
+    converted = convert_state(example, opponent_sets(example))
+    for owner, side in (("ours", converted.side_one), ("theirs", converted.side_two)):
+        print(f"{owner}: " + ", ".join(f"{mon.id} {mon.hp}/{mon.maxhp}" for mon in side.pokemon))
+    print("left out:", unsupported_features(example) or "nothing")

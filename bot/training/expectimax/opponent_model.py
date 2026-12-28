@@ -33,7 +33,7 @@ def load_sets() -> dict[str, list[dict]]:
     """
     if not SETS_PATH.exists():
         raise FileNotFoundError(
-            f"{SETS_PATH} is missing. Create it with: python -m bot.training.expectimax.get_stats")
+            f"{SETS_PATH} is missing. Create it with: python bot/training/train.py expectimax")
     return json.loads(SETS_PATH.read_text(encoding="utf-8"))
 
 def guess_set(pokemon: str, revealed: list[str] | None = None) -> dict:

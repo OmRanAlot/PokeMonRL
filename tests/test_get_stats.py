@@ -1,7 +1,11 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bot.training.expectimax.get_stats import count_sets, save_sets
 

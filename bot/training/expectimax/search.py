@@ -3,54 +3,27 @@ Finds the best move based on average scores
 
 For each of our moves: simulate it against everything the opponent might do, score every
 possible result with evaluator.py, and average the scores by how likely each result is.
-There is no neural network: Espeon is only loaded if you pick it as the opponent.
+There is no neural network. The bot that plays with these scores is bot/inference/bots/search_bot.py.
 
-    python -m bot.training.expectimax.search                          # hand-made position, no server
-    python -m bot.training.expectimax.search --games 20               # real games vs SuperEffective
-    python -m bot.training.expectimax.search --games 20 --opponent Espeon
-    python -m bot.training.expectimax.search --games 1 --show         # print the scores every turn
-    python -m bot.training.expectimax.search --games 20 --no-tera     # never use Tera
-
-Real games need the local Showdown server (see the README).
+    python -m bot.training.expectimax.search      # score a hand-made position, no server
 """
-import argparse
-import asyncio
 import inspect
-import logging
 import random
 import sys
-import time
-from collections import Counter
 from dataclasses import fields
 from pathlib import Path
 
 import poke_engine as pe
-import torch
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 if not __package__:  # running this file directly
-    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from bot.data.encoder import BCPolicy
-from bot.inference.hueristics import RandomPlayerYo, SetUp, SuperEffective, WeakestPlayer
+from bot.training.common.features import NUM_MOVES, NUM_SWITCHES, SWITCH_OFFSET, TERA_OFFSET
 from bot.training.expectimax.convert import (
-    TEAM_SIZE, ConversionError, PokemonSet, _base_species, _set_key, convert_state,
-    opponent_yet_to_move, unsupported_features,
+    TEAM_SIZE, ConversionError, PokemonSet, _base_species, _set_key,
 )
 from bot.training.expectimax.evaluator import evaluate
 from bot.training.expectimax.opponent_model import guess_moves, guess_set, load_sets
-from bot.training.ppo import BC_CHECKPOINT_PATH, RUNS_DIR, ActorCritic, SnapshotBot, make_player
-from bot.training.templateBot import (
-    NUM_MOVES, NUM_SWITCHES, SWITCH_OFFSET, TERA_OFFSET, TemplateBot,
-)
-
-logger = logging.getLogger(__name__)
-
-# Keys in SearchBot.decisions
-SEARCHED = "searched a turn"
-FORCED = "searched a forced switch"
-NO_CHOICE = "had only one option"
-FAILED = "couldn't load the position, used the strongest attack"
 
 
 # ----------------------------------------------------------------------- scoring
@@ -209,71 +182,6 @@ def copy_with(engine_object, **changes):
     return type(engine_object)(**{name: getattr(engine_object, name) for name in names} | changes)
 
 
-# --------------------------------------------------------------------------- bot
-class SearchBot(TemplateBot):
-    """Picks the action with the best average score. It doesn't use a neural network."""
-
-    def __init__(self, *args, show: bool = False, search_tera: bool = True, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.show = show
-        self.search_tera = search_tera
-        self.decisions: Counter[str] = Counter()  # kind of decision -> how many times
-        self.ignored: Counter[str] = Counter()    # things in play the engine doesn't know
-        self.teras = 0
-        self.search_seconds = 0.0
-
-    def choose_move(self, battle):
-        """Like TemplateBot's, but without building the features only a network needs."""
-        orders = self.build_orders(battle)
-        legal = [slot for slot, order in enumerate(orders) if order is not None]
-        if not legal:  # Struggle or a recharge turn: there is only one thing to do
-            self.decisions[NO_CHOICE] += 1
-            return self.choose_random_move(battle)
-        slot = self.select_slot(battle, legal)
-        self.teras += slot >= TERA_OFFSET
-        return orders[slot]
-
-    def select_slot(self, battle, legal: list[int]) -> int:
-        if not self.search_tera:
-            legal = [slot for slot in legal if slot < TERA_OFFSET]
-        if len(legal) == 1:
-            self.decisions[NO_CHOICE] += 1
-            return legal[0]
-        start = time.perf_counter()
-        try:
-            scores = self.search(battle, legal)
-        except ConversionError as error:
-            logger.warning("turn %s of %s: %s", battle.turn, battle.battle_tag, error)
-            self.decisions[FAILED] += 1
-            return simple_choice(battle, legal)
-        self.search_seconds += time.perf_counter() - start
-        self.decisions[FORCED if battle.force_switch else SEARCHED] += 1
-        return max(scores, key=scores.get)
-
-    def search(self, battle, legal: list[int]) -> dict[int, float]:
-        """Action slot -> average score."""
-        self.ignored.update(unsupported_features(battle))
-        state = convert_state(battle, opponent_sets(battle))
-        actions = my_actions(battle, state, legal)
-        num_revealed = len(battle.opponent_team)
-
-        opponent: dict[str, float] = {}
-        if battle.reviving:
-            scores = {slot: score_next_turn(revive_and_enter(state, name), num_revealed)
-                      for slot, name in actions.items()}
-        elif battle.force_switch:
-            they_still_move = opponent_yet_to_move(battle)
-            scores = {slot: score_switch(state, name, num_revealed, they_still_move)
-                      for slot, name in actions.items()}
-        else:
-            opponent = guess_moves(state, num_revealed)
-            scores = {slot: score_action(state, name, opponent) for slot, name in actions.items()}
-        if self.show:
-            print_search(state, {actions[slot]: score for slot, score in scores.items()},
-                         opponent, f"turn {battle.turn}")
-        return scores
-
-
 def revive_and_enter(state: pe.State, name: str) -> pe.State:
     """Compare revival targets by how well each would do against their active Pokemon."""
     revived = revive(state, name)
@@ -341,62 +249,5 @@ def run_example() -> None:
     print_search(state, scores, opponent, "example")
 
 
-def load_espeon() -> ActorCritic:
-    """The newest PPO checkpoint."""
-    checkpoints = sorted(RUNS_DIR.glob("*/latest.pt"), key=lambda path: path.stat().st_mtime)
-    if not checkpoints:
-        raise FileNotFoundError(f"no latest.pt in {RUNS_DIR}. Train Espeon first with ppo.py")
-    espeon = ActorCritic(BCPolicy.from_checkpoint(BC_CHECKPOINT_PATH))
-    checkpoint = torch.load(checkpoints[-1], map_location="cpu", weights_only=True)
-    espeon.load_state_dict(checkpoint["model"])
-    return espeon.eval()
-
-
-OPPONENTS = {"SuperEffective": SuperEffective, "Random": RandomPlayerYo,
-             "Weakest": WeakestPlayer, "SetUp": SetUp, "Espeon": SnapshotBot}
-
-
-async def play(opponent_name: str, games: int, show: bool, search_tera: bool = True) -> SearchBot:
-    concurrent = 1 if show else 4  # one at a time, or the printed turns get mixed up
-    bot = make_player(SearchBot, "Search", concurrent, show=show, search_tera=search_tera)
-    extra = {"actor_critic": load_espeon()} if opponent_name == "Espeon" else {}
-    opponent = make_player(OPPONENTS[opponent_name], opponent_name, concurrent, **extra)
-    await bot.battle_against(opponent, n_battles=games)
-    return bot
-
-
-def print_results(bot: SearchBot, opponent_name: str) -> None:
-    games, total = bot.n_finished_battles, sum(bot.decisions.values())
-    searched = bot.decisions[SEARCHED] + bot.decisions[FORCED]
-    print(f"\nvs {opponent_name}: won {bot.n_won_battles}/{games} ({bot.n_won_battles / games:.0%})")
-    print(f"used Tera in {bot.teras}/{games} games, "
-          f"{1000 * bot.search_seconds / max(searched, 1):.0f} ms per search")
-    print(f"{total} decisions:")
-    for kind, count in bot.decisions.most_common():
-        print(f"  {count:5}  {kind}")
-    if bot.ignored:
-        print("in play but ignored, because the engine doesn't know them:")
-        for name, count in bot.ignored.most_common():
-            print(f"  {count:5}  {name}")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Try out the one-turn search")
-    parser.add_argument("--games", type=int, default=0,
-                        help="real games to play (default 0: only score a hand-made position)")
-    parser.add_argument("--opponent", choices=OPPONENTS, default="SuperEffective")
-    parser.add_argument("--show", action="store_true", help="print the scores every turn")
-    parser.add_argument("--no-tera", action="store_true", help="never use Tera")
-    args = parser.parse_args()
-    if args.games < 0:
-        parser.error("--games can't be negative")
-
-    if args.games == 0:
-        run_example()
-        return
-    bot = asyncio.run(play(args.opponent, args.games, args.show, not args.no_tera))
-    print_results(bot, args.opponent)
-
-
 if __name__ == "__main__":
-    main()
+    run_example()

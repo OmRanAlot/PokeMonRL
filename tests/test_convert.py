@@ -1,8 +1,13 @@
 import logging
+import sys
 import unittest
+from pathlib import Path
 
 import poke_engine as pe
 from poke_env.battle import Battle, Effect, Field, Pokemon, SideCondition, Status, Weather
+
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bot.training.expectimax.convert import (
     ConversionError, PokemonSet, compute_stats, convert_state, opponent_yet_to_move,

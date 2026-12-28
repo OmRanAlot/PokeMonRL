@@ -17,54 +17,21 @@ purpose: PPO must store raw features and re-encode them during the update so the
 embeddings get gradients. ``collate_features`` stacks stored turns into a batch.
 """
 
-import json
 import sys
 from pathlib import Path
 
 import torch
 from poke_env.player import Player
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if not __package__:
-    sys.path.insert(0, str(REPO_ROOT))
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from bot.data.encoder import BCPolicy
-
-VOCAB_PATH = REPO_ROOT / "data" / "DefaultObservationSpace-v1.json"
-BC_CHECKPOINT_PATH = REPO_ROOT / "bot" / "training" / "best_bc_policy.pt"
-
-# Action layout - must match preprocess / BC training.
-ACTION_DIM = 13
-NUM_MOVES = 4
-SWITCH_OFFSET = 4
-NUM_SWITCHES = 5
-TERA_OFFSET = 9
-
-# Feature layout - must match PokemonEncoder / FieldEncoder numeric dims.
-NUM_BENCH = 5
-NUM_OPP_REVEALED = 5
-PKMN_NUMERIC_DIM = 18
-BOOST_STATS = ("atk", "spa", "def", "spd", "spe", "accuracy", "evasion")
-BASE_STATS = ("atk", "spa", "def", "spd", "spe", "hp")
-HAZARDS = ("spikes", "stealthrock", "toxicspikes", "stickyweb")
-
-
-def load_vocab(path: Path = VOCAB_PATH) -> dict[str, int]:
-    """Token -> embedding-row index mapping used by the feature encoder."""
-    with Path(path).open(encoding="utf-8") as handle:
-        return json.load(handle)
-
-
-def collate_features(turns: list):
-    """Stack per-turn feature dicts (each batch size 1) into one batch along dim 0.
-
-    Works on nested dicts (a list of ``battle_features`` outputs) or on a list of
-    tensors (e.g. a list of (1, 13) masks).
-    """
-    first = turns[0]
-    if isinstance(first, torch.Tensor):
-        return torch.cat(turns, dim=0)
-    return {key: collate_features([turn[key] for turn in turns]) for key in first}
+from bot.training.common.features import (
+    ACTION_DIM, BASE_STATS, BOOST_STATS, HAZARDS, NUM_BENCH, NUM_MOVES, NUM_OPP_REVEALED,
+    NUM_SWITCHES, PKMN_NUMERIC_DIM, SWITCH_OFFSET, TERA_OFFSET, load_vocab,
+)
+from bot.training.common.paths import BC_CHECKPOINT_PATH, VOCAB_PATH
 
 
 class TemplateBot(Player):
@@ -225,3 +192,9 @@ class TemplateBot(Player):
     def select_action(self, battle, features: dict, mask: torch.Tensor) -> int:
         """Override in a subclass: return the slot index (0-12) to play."""
         raise NotImplementedError
+
+
+if __name__ == "__main__":
+    bot = TemplateBot(battle_format="gen9randombattle", start_listening=False)  # no server needed
+    policy = bot.load_policy()
+    print(f"{len(bot.vocab)} tokens, policy with {policy.action_dim} action slots")

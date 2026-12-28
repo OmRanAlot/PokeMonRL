@@ -1,4 +1,8 @@
-import json
+"""Eevee, the behavior-cloned bot: always plays the move its network scores highest.
+
+The network learned from recorded games which action players take in each position.
+Eevee also keeps a history of every battle and how sure it was of each decision.
+"""
 import logging
 import sys
 from pathlib import Path
@@ -7,24 +11,18 @@ from typing import Any
 import torch
 from poke_env.player import Player
 
-# Support both package imports and running this file directly.
-if __package__:
-    from bot.data.encoder import (
-        SharedEmbedding, PokemonEncoder, FieldEncoder, BattleStateEncoder, BCPolicy,
-    )
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from data.encoder import (
-        SharedEmbedding, PokemonEncoder, FieldEncoder, BattleStateEncoder, BCPolicy,
-    )
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-PATH = Path(__file__).resolve().parents[1] / "training" / "best_bc_policy.pt"
+from bot.data.encoder import BattleStateEncoder, BCPolicy, FieldEncoder, PokemonEncoder
+from bot.training.common.features import load_vocab
+from bot.training.common.paths import BC_CHECKPOINT_PATH
 
 logging.basicConfig(level=logging.WARNING)
 
 
 class Eevee(Player):
-    def __init__(self, *args, policy_path=PATH, battle_history_limit=1000, **kwargs):
+    def __init__(self, *args, policy_path=BC_CHECKPOINT_PATH, battle_history_limit=1000, **kwargs):
         super().__init__(*args, **kwargs)
         if battle_history_limit <= 0:
             raise ValueError("battle_history_limit must be positive")
@@ -42,11 +40,7 @@ class Eevee(Player):
         self.policy_decisions: dict = {}
 
         # get vocab
-        vocab_path = Path(__file__).resolve().parents[2] / "data" / "DefaultObservationSpace-v1.json"
-        with vocab_path.open(encoding="utf-8") as handle:
-            self.vocab = json.load(handle)
-
-
+        self.vocab = load_vocab()
         self.blank = self.vocab["<blank>"]
 
         # Build + validate the network from the checkpoint (see BCPolicy.from_checkpoint).
@@ -334,8 +328,8 @@ class Eevee(Player):
         )
 
 
-# Backwards-compatible name used by the existing inference tests.
-MyPlayer = Eevee
-
 if __name__ == "__main__":
-    print("working")
+    from bot.inference.example_battle import example_battle
+
+    bot = Eevee(battle_format="gen9randombattle", start_listening=False)  # no server needed
+    print("Eevee picks:", bot.choose_move(example_battle()))

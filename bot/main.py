@@ -1,332 +1,189 @@
-"""bot/main.py
+"""Play the bots: against each other, or against you on the local Showdown server.
 
-Entry point for self-play evaluation.
+    python bot/main.py list
+    python bot/main.py battle --bot search --vs super-effective eevee -n 20
+    python bot/main.py host --bot search
 
-Usage
------
-    python -m bot.main [OPTIONS]
-    python -m bot.main help
-
-Options
--------
-    -n  <int>    Number of games to play (default: 100).
-    -o  <dir>    Output directory (default: data/battlesEval).
-                 Must be a directory path (no extension on the last component).
-                 Created automatically if it does not exist.
-    -f  <name>   Output file stem, no extension and no directory separators
-                 (default: battle_eval).
-                 Produces <dir>/<name>.csv and <dir>/<name>.json.
-
-Examples
---------
-    python -m bot.main
-    python -m bot.main -n 50
-    python -m bot.main -n 200 -o results -f run1
-    python -m bot.main help
+`python bot/main.py help` prints every option. The bots are listed in bot/inference/registry.py.
 """
-
-import asyncio
-import csv
+import argparse
 import logging
 import sys
-import time
-from datetime import datetime, timezone
+import typing
 from pathlib import Path
 
-from poke_env import AccountConfiguration, LocalhostServerConfiguration
-from poke_env.player import Player
-from tqdm import tqdm
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from .inference.InitalBCAgent import Eevee
-from .inference.hueristics import RandomPlayerYo, SuperEffective, WeakestPlayer, SetUp
-from .eval.battle_stats import parse_battle, write_results
+from bot.inference.registry import BOTS, bot_table, get_spec
+from bot.inference.runner import run_battles, run_host
+from bot.training.common.paths import BATTLE_EVAL_DIR
 
 logging.basicConfig(level=logging.WARNING)
 
-BATTLE_EVAL_DIR = Path(__file__).resolve().parents[1] / "data" / "battlesEval"
-
-# ---------------------------------------------------------------------------
-# Defaults
-# ---------------------------------------------------------------------------
+DEFAULT_BOT = "eevee"
 DEFAULT_N = 100
 DEFAULT_OUT_DIR = BATTLE_EVAL_DIR
 DEFAULT_FILE_STEM = "battle_eval"
-
-# ---------------------------------------------------------------------------
-# CLI helpers
-# ---------------------------------------------------------------------------
-
-HELP_TEXT = """\
-pokemon-rl battle evaluator
-============================
-
-Usage:
-    python -m bot.main [OPTIONS]
-    python -m bot.main help
-
-Options:
-    -n  <int>    Number of games to play.
-                 Must be a positive integer.
-                 Default: {default_n}
-
-    -o  <dir>    Output directory for the CSV and JSON files.
-                 The last path component must NOT have a file extension
-                 (e.g. 'data/battlesEval' is valid, 'data/out.csv' is not).
-                 The directory is created automatically if it does not exist.
-                 Default: {default_o}
-
-    -f  <name>   File stem (no directory separators, no extension).
-                 Produces <dir>/<name>.csv and <dir>/<name>.json.
-                 Must not contain '/', '\\', or '.'.
-                 Default: {default_f}
-    -b  <string>  String of digits indicating which bots to test against.
-                 1 -> random
-                    2 -> super effective
-                    3 -> weakest
-                    4 -> set up
-                    5 -> Eevee
-                    For example, -b 11223344 means 2 random, 2 super effective,
-                    2 weakest, 2 set up.
-Commands:
-    help         Print this help text and exit without starting any battles.
-
-Examples:
-    python -m bot.main
-    python -m bot.main -n 50
-    python -m bot.main -n 200 -o results -f run1
-    python -m bot.main help
-""".format(
-    default_n=DEFAULT_N,
-    default_o=str(DEFAULT_OUT_DIR),
-    default_f=DEFAULT_FILE_STEM,
-)
+# The older way to choose opponents: -b 1123 means random twice, super-effective, weakest.
+BOT_DIGITS = {"1": "random", "2": "super-effective", "3": "weakest", "4": "setup", "5": "eevee"}
 
 
+# ------------------------------------------------------------ checking what was typed
+def bot_name(text: str) -> str:
+    try:
+        return get_spec(text).name
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
-def _parse_args(argv: list[str]) -> tuple[int, Path, str, list[int]]:
-    """Parse argv into (n_games, out_dir, file_stem).
 
-    Raises SystemExit with a message on bad input.
-    """
-    args = argv[1:]  # strip program name
+def bot_digits(text: str) -> list[str]:
+    if not text or any(digit not in BOT_DIGITS for digit in text):
+        raise argparse.ArgumentTypeError(f"must be a string of digits 1-5, got: {text!r}")
+    return [BOT_DIGITS[digit] for digit in text]
 
-    if args and args[0] == "help":
-        print(HELP_TEXT)
+
+def positive_int(text: str) -> int:
+    try:
+        number = int(text)
+    except ValueError:
+        number = 0
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got: {text!r}")
+    return number
+
+
+def output_dir(text: str) -> Path:
+    path = Path(text)
+    if path.suffix:  # looks like a file
+        raise argparse.ArgumentTypeError(
+            f"must be a directory path with no file extension, got: {text!r}")
+    if path.is_file():
+        raise argparse.ArgumentTypeError(f"points to an existing file, not a directory: {text!r}")
+    return path
+
+
+def file_stem(text: str) -> str:
+    if any(character in text for character in "/\\."):
+        raise argparse.ArgumentTypeError(
+            f"must be a plain name with no directory separators and no extension, got: {text!r}")
+    return text
+
+
+def checkpoint_file(text: str) -> Path:
+    path = Path(text)
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"no such file: {text!r}")
+    return path
+
+
+# ------------------------------------------------------------ the command line
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> typing.NoReturn:
+        self.exit(1, f"Error: {message}  (run 'python bot/main.py help' for usage)\n")
+
+
+def build_parser() -> tuple[Parser, dict[str, Parser]]:
+    """The parser, and the parser of each command."""
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--bot", type=bot_name, default=DEFAULT_BOT, metavar="NAME",
+                        help=f"the bot that plays (default: {DEFAULT_BOT})")
+    shared.add_argument("--show", action="store_true",
+                        help="search: print the score of every action, every turn")
+    shared.add_argument("--no-tera", action="store_true", help="search: never use Tera")
+    shared.add_argument("--checkpoint", type=checkpoint_file, metavar="FILE",
+                        help="espeon: a latest.pt or update_XXXX.pt; eevee: a policy .pt")
+
+    parser = Parser(prog="python bot/main.py", allow_abbrev=False,
+                    description="Play the bots against each other, or against you.",
+                    epilog="With no command, it runs battle.")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands.add_parser("list", help="show every bot")
+    commands.add_parser("help", help="show every option of every command")
+
+    battle = commands.add_parser("battle", parents=[shared], allow_abbrev=False,
+                                 help="play bots against each other and write a CSV")
+    opponents = battle.add_mutually_exclusive_group()
+    opponents.add_argument("--vs", type=bot_name, nargs="+", default=[DEFAULT_BOT], metavar="NAME",
+                           help=f"one or more opponents (default: {DEFAULT_BOT})")
+    opponents.add_argument("-b", dest="vs", type=bot_digits, metavar="DIGITS",
+                           help="older way to write --vs, one digit per opponent: "
+                           + ", ".join(f"{digit} {name}" for digit, name in BOT_DIGITS.items()))
+    battle.add_argument("-n", type=positive_int, default=DEFAULT_N, metavar="GAMES",
+                        help=f"games against each opponent (default: {DEFAULT_N})")
+    battle.add_argument("-o", type=output_dir, default=DEFAULT_OUT_DIR, metavar="DIR",
+                        help="output directory, created if needed (default: data/battlesEval)")
+    battle.add_argument("-f", type=file_stem, default=DEFAULT_FILE_STEM, metavar="NAME",
+                        help=f"output file name without .csv (default: {DEFAULT_FILE_STEM})")
+    battle.add_argument("--concurrent", type=positive_int, default=1, metavar="N",
+                        help="games to play at the same time (default: 1; always 1 with --show)")
+
+    host = commands.add_parser("host", parents=[shared], allow_abbrev=False,
+                               help="let a human challenge the bot in the browser")
+    host.add_argument("--games", type=positive_int, metavar="N",
+                      help="stop after N games (default: keep going until Ctrl+C)")
+    return parser, {"battle": battle, "host": host}
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """Parse the command line and share out the bot options (args.bot_options, args.vs_options)."""
+    parser, commands = build_parser()
+    if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help")):
+        argv = ["battle", *argv]
+    args = parser.parse_args(argv)
+    if args.command == "help":
+        print("\n".join(p.format_help() for p in (parser, *commands.values())))
         raise SystemExit(0)
-
-    n_games = DEFAULT_N
-    out_dir = DEFAULT_OUT_DIR
-    file_stem = DEFAULT_FILE_STEM
-    bot_types = [5]  # default to Eevee player
-    i = 0
-    while i < len(args):
-        flag = args[i]
-        if flag == "-n":
-            if i + 1 >= len(args):
-                _exit_error("-n requires a value.")
-            val = args[i + 1]
-            try:
-                n_games = int(val)
-            except ValueError:
-                _exit_error(f"-n must be a positive integer, got: {val!r}")
-            if n_games <= 0:
-                _exit_error(f"-n must be a positive integer, got: {val!r}")
-            i += 2
-        elif flag == "-o":
-            if i + 1 >= len(args):
-                _exit_error("-o requires a value.")
-            raw = args[i + 1]
-            path = Path(raw)
-            # Reject if the last component has an extension (looks like a file)
-            if path.suffix:
-                _exit_error(
-                    f"-o must be a directory path with no file extension, "
-                    f"got: {raw!r}  (hint: remove the extension)"
-                )
-            # Reject if it already exists as a file
-            if path.exists() and path.is_file():
-                _exit_error(
-                    f"-o points to an existing file, not a directory: {raw!r}"
-                )
-            out_dir = path
-            i += 2
-        elif flag == "-f":
-            if i + 1 >= len(args):
-                _exit_error("-f requires a value.")
-            val = args[i + 1]
-            if "/" in val or "\\" in val or "." in val:
-                _exit_error(
-                    f"-f must be a plain file stem with no directory separators "
-                    f"and no extension, got: {val!r}"
-                )
-            file_stem = val
-            i += 2
-        elif flag == "-b": # for what bots to test against
-            # use multiple a string of one number to indicate which bot to test against
-            # 1 -> random
-            # 2 -> super effective
-            # 3 -> weakest
-            # 4 -> set up
-            # 5 -> Eevee
-            # 11223344 -> 2 random, 2 super effective, 2 weakest, 2 set up
-            if i + 1 >= len(args):
-                _exit_error("-b requires a value.")
-            val = args[i + 1]
-            if not val.isdigit():
-                _exit_error(f"-b must be a string of digits, got: {val!r}")
-            for c in val:
-                if c not in "12345":
-                    _exit_error(f"-b must be a string of digits 1-5, got: {val!r}")
-            i += 2
-            bot_types = [int(c) for c in val]
-
-        else:
-            _exit_error(f"Unknown argument: {flag!r}  (run 'python -m bot.main help' for usage)")
-
-    return n_games, out_dir, file_stem, bot_types
+    if args.command in commands:
+        try:
+            args.bot_options, args.vs_options = share_options(args)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.command == "battle" and args.show:
+        args.concurrent = 1  # or the printed turns get mixed up
+    return args
 
 
-def _exit_error(msg: str) -> None:
-    print(f"Error: {msg}", file=sys.stderr)
-    raise SystemExit(1)
+def share_options(args: argparse.Namespace) -> tuple[dict, dict[str, dict]]:
+    """Give each option to --bot if it takes it, otherwise to the opponents that do.
+
+    Returns the bot's options, and opponent name -> its options.
+    """
+    given = {}  # flag -> the value, under each name a bot may know it by
+    if args.show:
+        given["--show"] = {"show": True}
+    if args.no_tera:
+        given["--no-tera"] = {"search_tera": False}
+    if args.checkpoint:
+        given["--checkpoint"] = {"checkpoint": args.checkpoint, "policy_path": args.checkpoint}
+
+    def accepted(name: str, values: dict) -> dict:
+        return {option: value for option, value in values.items() if option in BOTS[name].options}
+
+    opponents = dict.fromkeys(getattr(args, "vs", []))  # each name once
+    bot_options: dict = {}
+    vs_options: dict[str, dict] = {name: {} for name in opponents}
+    for flag, values in given.items():
+        if accepted(args.bot, values):
+            bot_options.update(accepted(args.bot, values))
+            continue
+        if not any(accepted(name, values) for name in opponents):
+            raise ValueError(f"{flag} doesn't work with {' or '.join(dict.fromkeys([args.bot, *opponents]))}")
+        for name in opponents:
+            vs_options[name].update(accepted(name, values))
+    return bot_options, vs_options
 
 
-# ---------------------------------------------------------------------------
-# Main battle loop
-# ---------------------------------------------------------------------------
-
-def _create_eval_player(bot_class: type[Player]) -> Player:
-    # Reusing a username lets Showdown reconnect it to unfinished battles.
-    return bot_class(
-        account_configuration=AccountConfiguration.generate(bot_class.__name__, rand=True),
-        battle_format="gen9randombattle",
-        server_configuration=LocalhostServerConfiguration,
-    )
-
-
-async def two_player_battle(n: int = DEFAULT_N, bot1_type: int = 5, bot2_type: int = 5):
-    """Run n self-play games and return both player objects."""
-    player1 = _create_eval_player(Eevee)
-    player2 = _create_eval_player(Eevee)
-    for _ in range(n):
-        await player1.battle_against(player2, n_battles=1)
-    return player1, player2
-
-async def play_pairing(n: int = DEFAULT_N, bot_class=Eevee):
-    with tqdm(
-        total=n,
-        desc=f"Eevee vs {bot_class.__name__}",
-        unit="battle",
-        dynamic_ncols=True,
-        colour="cyan",
-    ) as progress:
-        player1 = _create_eval_player(Eevee)
-        player2 = _create_eval_player(bot_class)
-        # print(f"Starting pairing: Eevee vs {bot_class.__name__}", flush=False)
-        # Wait for each battle to finish before sending the next challenge.
-        for _ in range(n):
-            # print(f"Starting battle {_+1}/{n}", flush=True)
-            await player1.battle_against(player2, n_battles=1)
-            # print(f"Finished battle {_+1}/{n}", flush=True)
-            progress.update()
-    return player1, player2
-
-def run(n: int, out_dir: Path, file_stem: str, bot_types: list) -> None:
-    """Play n games and write stats files."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_csv = out_dir / f"{file_stem}.csv"
-
-    bot_names = {
-        1: RandomPlayerYo,
-        2: SuperEffective,
-        3: WeakestPlayer,
-        4: SetUp,
-        5: Eevee
-    }
-
-    print(f"Playing {n} games per pairing with bots: "
-          f"{', '.join(bot_names[bot].__name__ for bot in bot_types)}", flush=True)
-    rows = []
-    for bot_type in bot_types:
-        bot_class = bot_names[bot_type]
-        start = time.time()
-        print(f"\n=== Pairing: Eevee vs {bot_class.__name__} ===", flush=True)
-        player1, player2 = asyncio.run(play_pairing(n=n, bot_class=bot_class))
-        print(f"Finished pairing: Eevee vs {bot_class.__name__}", flush=True)
-        elapsed = time.time() - start
-
-        print(f"Finished {player1.n_finished_battles} games in {elapsed:.1f}s")
-        print(f"  Player 1 ({player1.username}): "
-            f"{player1.n_won_battles}W / {player1.n_lost_battles}L / {player1.n_tied_battles}T  "
-            f"({player1.win_rate:.1%})")
-        print(f"  Player 2 ({player2.username}): "
-            f"{player2.n_won_battles}W / {player2.n_lost_battles}L / {player2.n_tied_battles}T  "
-            f"({player2.win_rate:.1%})")
-
-        # Build per-game rows
-        opponent_decisions = getattr(player2, "policy_decisions", {})
-
-        # player1.battles is keyed by battle_tag; player1 is always the perspective holder
-        for battle_tag, battle in player1.battles.items():
-            if not battle.finished:
-                continue
-            p1_decisions = player1.policy_decisions.get(battle_tag, [])
-            p2_decisions = opponent_decisions.get(battle_tag, [])
-            row = parse_battle(
-                battle=battle,
-                p1_username=player1.username,
-                p2_username=player2.username,
-                p1_decisions=p1_decisions,
-                p2_decisions=p2_decisions,
-            )
-            row["player1_class"] = Eevee.__name__
-            row["player2_class"] = bot_class.__name__
-            rows.append(row)
-
-    if rows:
-        fieldnames = list(rows[0].keys())
-        with out_csv.open("w", newline="", encoding="utf-8") as fh:
-            writer = csv.DictWriter(fh, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(rows)
-        print(f"\nResults written to:\n  CSV : {out_csv}")
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.command == "list":
+        print(bot_table())
+    elif args.command == "host":
+        run_host(args.bot, args.games, args.bot_options)
     else:
-        print("No finished battles to record.")
-
-
-def dump_battle_state(battle):
-    print(f"=== Turn {battle.turn} ===")
-
-    print("\n--- Your team ---")
-    for mon in battle.team.values():
-        print(f"{mon.species}: {mon.current_hp_fraction*100:.0f}% HP, "
-              f"status={mon.status}, boosts={mon.boosts}, "
-              f"moves={[m.id for m in mon.moves.values()]},"
-              f"item={mon.item}, ability={mon.ability},"
-              f"EVs: {mon.evs}")
-
-    print("\n--- Opponent's known team ---")
-    for mon in battle.opponent_team.values():
-        print(f"{mon.species}: {mon.current_hp_fraction*100:.0f}% HP, "
-              f"status={mon.status}, revealed_moves={[m.id for m in mon.moves.values()]}, "
-              f"item={mon.item}, ability={mon.ability},"
-              f"EVs: {mon.evs}, IVs: {mon.ivs},")
-
-    print("\n--- Active Pokémon ---")
-    print(f"You: {battle.active_pokemon.species}")
-    print(f"Opponent: {battle.opponent_active_pokemon.species}")
-
-    print("\n--- Available actions ---")
-    print(f"Moves: {[m.id for m in battle.available_moves]}")
-    print(f"Switches: {[s.species for s in battle.available_switches]}")
-
-    print("\n--- Field state ---")
-    print(f"Weather: {battle.weather}")
-    print(f"Fields (terrain/trick room/etc): {battle.fields}")
-    print(f"Your side conditions: {battle.side_conditions}")
-    print(f"Opponent side conditions: {battle.opponent_side_conditions}")
+        run_battles(args.bot, args.vs, args.n, args.o / f"{args.f}.csv", args.concurrent,
+                    args.bot_options, args.vs_options)
 
 
 if __name__ == "__main__":
-    n, out_dir, file_stem, bot_types = _parse_args(sys.argv)
-    run(n, out_dir, file_stem, bot_types)
+    main()

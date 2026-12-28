@@ -4,9 +4,14 @@ Python can't call the Rust evaluator, but when a battle is over the engine's sea
 100 * (depth - 1) * winner + evaluation, so finished battles reveal it.
 """
 import random
+import sys
 import unittest
+from pathlib import Path
 
 import poke_engine as pe
+
+if not __package__:  # running this file directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bot.training.expectimax.evaluator import GAME_OVER, evaluate
 
