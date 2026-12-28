@@ -73,45 +73,29 @@ The project currently supports interaction with a local Showdown server and expo
 
 This interface will serve as the environment layer for reinforcement learning.
 
-## Reinforcement Learning Roadmap
+## Reinforcement Learning (PPO)
 
-The next stage of the project is transitioning the behavior-cloned model into an online RL agent.
+The behavior-cloned policy is refined online with **Proximal Policy Optimization** (`bot/training/ppo.py`), using Generalized Advantage Estimation, a learned critic head, and a win/loss reward on `gen9randombattle`.
 
-The planned training pipeline is:
+Training opponents are a mix of frozen snapshots of the learner (self-play) and heuristic bots (random, weakest move, super-effective, setup).
 
-```text
-Human Replays
-      |
-      v
-Data Processing
-      |
-      v
-Behavior Cloning
-      |
-      v
-Pretrained Policy
-      |
-      v
-Pokemon Showdown Environment
-      |
-      v
-Self-Play / Reinforcement Learning
-      |
-      v
-Improved Battle Policy
-      |
-      v
-Human vs AI Web Platform
-```
+### First training run
 
-Instead of immediately training over the full Pokémon battle space, the RL environment will use constrained battle formats to reduce complexity and accelerate learning.
+800 updates, 140,000 games, about 4.2M decisions. Win rates are from games played during training, not a separate held-out evaluation.
 
-Planned environments include:
+| Opponent | First 20 updates | Last 50 updates |
+|----------|------------------|-----------------|
+| Random | 94% | 98% |
+| Weakest move | 83% | 94% |
+| Setup | 64% | 83% |
+| Super-effective | 27% | 53% |
 
-* Modified Generation 9 Random Battles
-* Fixed-level singles battles
-* Restricted team / ruleset environments
-* Progressive self-play against increasingly strong opponents
+### Next steps
+
+* One-turn expectimax search using the critic and poke-engine
+* A better-calibrated critic
+* Richer move features (base power, STAB, effectiveness)
+* A human-vs-AI web platform
 
 ## Repository Structure
 
@@ -121,6 +105,7 @@ PokeMonRL/
 │   ├── main.py
 │   └── training/
 │       ├── BC_train.py
+│       ├── ppo.py
 │       └── best_bc_policy.pt
 │
 ├── data/
@@ -173,9 +158,9 @@ Key milestones:
 * [x] Train initial behavior-cloned policy
 * [x] Integrate with Pokémon Showdown through poke-env
 * [x] Connect pretrained policy to live battle decisions
-* [ ] Implement reinforcement learning training loop
-* [ ] Implement self-play
-* [ ] Evaluate against baseline agents
+* [x] Implement reinforcement learning training loop
+* [x] Implement self-play
+* [x] Evaluate against baseline agents
 * [ ] Develop human-vs-AI battle API
 * [ ] Build web battle interface
 * [ ] Deploy the trained agent
@@ -194,9 +179,9 @@ This reduces the amount of exploration required during early RL training and all
 
 ## Status
 
-**Work in progress — September 2026**
+**Work in progress — December 2026**
 
-The supervised pretraining pipeline and initial behavior-cloned model are implemented. Current development is focused on connecting the learned policy to live Pokémon Showdown battles and building the reinforcement-learning/self-play training system.
+Behavior cloning and a first PPO self-play run are complete. Current development is focused on expectimax search and stronger opponents.
 ## How to run
 
 ### One-time Showdown setup (after cloning)
